@@ -13,12 +13,14 @@ let currentUrl = document.getElementById("main-form")?.dataset.currentUrl || "";
 let activeJobId = null;
 const bulkRuns = new Map();
 const activeBulkIds = new Set();
+const cancelledBulkRunIds = new Set();
 const formElement = document.getElementById("main-form");
 const bulkEnabled = formElement?.dataset.bulkEnabled === "true";
 const phoneUser = navigator.userAgentData?.mobile
   || /iPhone|iPod|Android.*Mobile|Windows Phone|IEMobile|BlackBerry|Opera Mini/i.test(navigator.userAgent)
   || (navigator.maxTouchPoints > 0 && Math.min(screen.width, screen.height) <= 600);
 let pendingBulkItems = null;
+let zipAssemblyId = null;
 
 const bulkControls = document.getElementById("bulk-download-controls");
 const bulkFileInput = document.getElementById("bulk-file-input");
@@ -73,6 +75,10 @@ async function finishBulkIfReady(bulkId, result) {
   if (!run || result.completed < result.total) return;
   if (run.mode === "zip" && result.succeeded > 0) {
     try {
+      setIndeterminateProgress(
+        "Preparing ZIP download",
+        "The archive is ready. Keeping this tab open while it is sent to your browser.",
+      );
       const response = await fetch(`/api/bulk-download/${bulkId}/file`);
       if (!response.ok) throw new Error("Could not retrieve the completed ZIP archive.");
       triggerBrowserDownload(await response.blob(), "youtube-videos.zip");
@@ -93,13 +99,30 @@ async function finishBulkIfReady(bulkId, result) {
 }
 
 async function reportBulkItem(item, jobId, action) {
-  const response = await fetch(`/api/bulk-download/${item.bulkId}/items/${jobId}/${action}`, {
-    method: "POST",
-  });
-  if (!response.ok) throw new Error("Could not update the bulk download queue.");
-  const result = await response.json();
-  await finishBulkIfReady(item.bulkId, result);
-  return result;
+  const run = item.bulkId ? bulkRuns.get(item.bulkId) : null;
+  const buildingZip = action === "complete" && run?.mode === "zip";
+  if (buildingZip) {
+    zipAssemblyId = item.bulkId;
+    const itemNumber = Math.min((run.completed || 0) + 1, run.total);
+    setIndeterminateProgress(
+      "Building ZIP archive",
+      `Adding video ${itemNumber} of ${run.total}. Keep this tab open while the archive is prepared.`,
+    );
+  }
+  try {
+    const response = await fetch(`/api/bulk-download/${item.bulkId}/items/${jobId}/${action}`, {
+      method: "POST",
+    });
+    if (!response.ok) throw new Error("Could not update the bulk download queue.");
+    const result = await response.json();
+    if (run) run.completed = result.completed;
+    if (!cancelledBulkRunIds.has(item.bulkId)) {
+      await finishBulkIfReady(item.bulkId, result);
+    }
+    return result;
+  } finally {
+    if (buildingZip && zipAssemblyId === item.bulkId) zipAssemblyId = null;
+  }
 }
 
 async function skipRemovedBulkItems(items) {
@@ -112,7 +135,12 @@ async function skipRemovedBulkItems(items) {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ count, requestId: crypto.randomUUID() }),
     });
-    if (response.ok) await finishBulkIfReady(bulkId, await response.json());
+    if (response.ok) {
+      const result = await response.json();
+      const run = bulkRuns.get(bulkId);
+      if (run) run.completed = result.completed;
+      await finishBulkIfReady(bulkId, result);
+    }
   }
 }
 
@@ -133,6 +161,7 @@ window.addEventListener("pagehide", () => {
 
 document.getElementById("in-between")?.addEventListener("click", async event => {
   event.preventDefault();
+  bulkControls?.classList.add("hidden");
   const input = document.getElementById("url_link");
   const url = input.value.trim();
   if (!url) return;
@@ -235,7 +264,7 @@ document.getElementById("bulk-mode-start")?.addEventListener("click", async even
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Could not start this bulk download.");
-    bulkRuns.set(data.bulkId, { mode, total: data.total });
+    bulkRuns.set(data.bulkId, { mode, total: data.total, completed: 0 });
     activeBulkIds.add(data.bulkId);
     queue.push(...pendingBulkItems.map(item => ({
       ...item, title: item.url, kind: "video", resolution: "best",
@@ -282,10 +311,31 @@ function renderQueue() {
 
 function setProgress(percent, title, kind = "video") {
   progressPanel.classList.remove("hidden");
+  progressFill.classList.remove("bulk-indeterminate");
   progressFill.style.width = `${percent}%`;
   progressFill.setAttribute("aria-valuenow", String(percent));
+  progressFill.removeAttribute("aria-valuetext");
   progressValue.textContent = `${percent}%`;
   progressLabel.textContent = `${kind === "audio" ? "Preparing audio" : "Preparing video"}${title ? `: ${title}` : "…"}`;
+  if (activeJobId) {
+    const cancelButton = document.getElementById("cancel-download");
+    cancelButton.disabled = false;
+    cancelButton.textContent = "Cancel download";
+  }
+}
+
+function setIndeterminateProgress(label, note) {
+  progressPanel.classList.remove("hidden");
+  progressFill.classList.add("bulk-indeterminate");
+  progressFill.style.width = "38%";
+  progressFill.removeAttribute("aria-valuenow");
+  progressFill.setAttribute("aria-valuetext", label);
+  progressValue.textContent = "Working…";
+  progressLabel.textContent = label;
+  progressNote.textContent = note;
+  const cancelButton = document.getElementById("cancel-download");
+  cancelButton.disabled = false;
+  cancelButton.textContent = zipAssemblyId ? "Cancel ZIP" : "Cancel download";
 }
 
 async function runQueue() {
@@ -307,7 +357,9 @@ async function runQueue() {
       if (!start.ok) throw new Error(`Could not start ${item.kind} processing.`);
       const { jobId } = await start.json();
       activeJobId = jobId;
-      document.getElementById("cancel-download").disabled = false;
+      const cancelButton = document.getElementById("cancel-download");
+      cancelButton.disabled = false;
+      cancelButton.textContent = "Cancel download";
       let status;
       do {
         await new Promise(resolve => setTimeout(resolve, 650));
@@ -342,6 +394,18 @@ async function runQueue() {
       if (bulkRun?.mode === "zip") {
         progressNote.textContent = "Adding the finished video to the ZIP archive…";
         await reportBulkItem(item, jobId, "complete");
+        if (cancelledBulkRunIds.has(item.bulkId)) {
+          queue = queue.filter(queuedItem => queuedItem.bulkId !== item.bulkId);
+          cancelledBulkRunIds.delete(item.bulkId);
+          activeJobId = null;
+          renderQueue();
+          progressLabel.textContent = "Bulk ZIP cancelled";
+          progressNote.textContent = "The ZIP and its remaining videos were cancelled.";
+          const cancelButton = document.getElementById("cancel-download");
+          cancelButton.disabled = false;
+          cancelButton.textContent = "Cancel download";
+          continue;
+        }
       } else {
         progressNote.textContent = "Starting your download…";
         const fileResponse = await fetch(`${endpoint}/${jobId}/file`);
@@ -365,7 +429,12 @@ async function runQueue() {
     progressNote.textContent = error.message;
     if (queue.length) {
       const failedItem = queue[0];
-      if (failedItem.bulkId) {
+      if (failedItem.bulkId && cancelledBulkRunIds.has(failedItem.bulkId)) {
+        queue = queue.filter(item => item.bulkId !== failedItem.bulkId);
+        cancelledBulkRunIds.delete(failedItem.bulkId);
+        appendBulkAlert("The ZIP and its remaining videos were cancelled.");
+        resumeAfterBulkError = queue.length > 0;
+      } else if (failedItem.bulkId) {
         appendBulkAlert(`Line ${failedItem.lineNumber} skipped: ${error.message}`);
         try {
           await reportBulkItem(failedItem, activeJobId || `pending-${failedItem.lineNumber}`, "skip");
@@ -391,6 +460,23 @@ async function runQueue() {
 }
 
 document.getElementById("cancel-download")?.addEventListener("click", async event => {
+  if (zipAssemblyId) {
+    const bulkId = zipAssemblyId;
+    cancelledBulkRunIds.add(bulkId);
+    activeBulkIds.delete(bulkId);
+    bulkRuns.delete(bulkId);
+    const button = event.currentTarget;
+    button.disabled = true;
+    button.textContent = "Cancelling ZIP…";
+    progressNote.textContent = "Cancelling this bulk ZIP and its remaining queued videos…";
+    try {
+      const response = await fetch(`/api/bulk-download/${bulkId}/cancel`, { method: "POST" });
+      if (!response.ok) throw new Error("Could not cancel the bulk ZIP.");
+    } catch (error) {
+      appendBulkAlert(error.message);
+    }
+    return;
+  }
   if (!activeJobId) return;
   const button = event.currentTarget;
   button.disabled = true;
