@@ -74,10 +74,11 @@ async function finishBulkIfReady(bulkId, result) {
   const run = bulkRuns.get(bulkId);
   if (!run || result.completed < result.total) return;
   if (run.mode === "zip" && result.succeeded > 0) {
+    zipAssemblyId = bulkId;
     try {
       setIndeterminateProgress(
         "Preparing ZIP download",
-        "The archive is ready. Keeping this tab open while it is sent to your browser.",
+        "All videos are downloaded. Please wait, your ZIP download will start shortly. Keep this tab open while the archive is prepared and sent to your browser.",
       );
       const response = await fetch(`/api/bulk-download/${bulkId}/file`);
       if (!response.ok) throw new Error("Could not retrieve the completed ZIP archive.");
@@ -85,6 +86,8 @@ async function finishBulkIfReady(bulkId, result) {
     } catch (error) {
       appendBulkAlert(error.message);
       fetch(`/api/bulk-download/${bulkId}/cancel`, { method: "POST", keepalive: true }).catch(() => {});
+    } finally {
+      if (zipAssemblyId === bulkId) zipAssemblyId = null;
     }
   } else if (run.mode === "zip") {
     appendBulkAlert("No videos in this batch finished successfully, so no ZIP was created.");
@@ -100,29 +103,16 @@ async function finishBulkIfReady(bulkId, result) {
 
 async function reportBulkItem(item, jobId, action) {
   const run = item.bulkId ? bulkRuns.get(item.bulkId) : null;
-  const buildingZip = action === "complete" && run?.mode === "zip";
-  if (buildingZip) {
-    zipAssemblyId = item.bulkId;
-    const itemNumber = Math.min((run.completed || 0) + 1, run.total);
-    setIndeterminateProgress(
-      "Building ZIP archive",
-      `Adding video ${itemNumber} of ${run.total}. Keep this tab open while the archive is prepared.`,
-    );
+  const response = await fetch(`/api/bulk-download/${item.bulkId}/items/${jobId}/${action}`, {
+    method: "POST",
+  });
+  if (!response.ok) throw new Error("Could not update the bulk download queue.");
+  const result = await response.json();
+  if (run) run.completed = result.completed;
+  if (!cancelledBulkRunIds.has(item.bulkId)) {
+    await finishBulkIfReady(item.bulkId, result);
   }
-  try {
-    const response = await fetch(`/api/bulk-download/${item.bulkId}/items/${jobId}/${action}`, {
-      method: "POST",
-    });
-    if (!response.ok) throw new Error("Could not update the bulk download queue.");
-    const result = await response.json();
-    if (run) run.completed = result.completed;
-    if (!cancelledBulkRunIds.has(item.bulkId)) {
-      await finishBulkIfReady(item.bulkId, result);
-    }
-    return result;
-  } finally {
-    if (buildingZip && zipAssemblyId === item.bulkId) zipAssemblyId = null;
-  }
+  return result;
 }
 
 async function skipRemovedBulkItems(items) {
@@ -392,7 +382,7 @@ async function runQueue() {
       progressLabel.textContent = `${item.kind === "audio" ? "Audio" : "Video"} ready`;
       const bulkRun = item.bulkId ? bulkRuns.get(item.bulkId) : null;
       if (bulkRun?.mode === "zip") {
-        progressNote.textContent = "Adding the finished video to the ZIP archive…";
+        progressNote.textContent = "This video is finished. Continuing with the remaining queued videos.";
         await reportBulkItem(item, jobId, "complete");
         if (cancelledBulkRunIds.has(item.bulkId)) {
           queue = queue.filter(queuedItem => queuedItem.bulkId !== item.bulkId);
