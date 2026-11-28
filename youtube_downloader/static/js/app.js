@@ -11,6 +11,125 @@ let queue = [];
 let processing = false;
 let currentUrl = document.getElementById("main-form")?.dataset.currentUrl || "";
 let activeJobId = null;
+const bulkRuns = new Map();
+const activeBulkIds = new Set();
+const formElement = document.getElementById("main-form");
+const bulkEnabled = formElement?.dataset.bulkEnabled === "true";
+const phoneUser = navigator.userAgentData?.mobile
+  || /iPhone|iPod|Android.*Mobile|Windows Phone|IEMobile|BlackBerry|Opera Mini/i.test(navigator.userAgent)
+  || (navigator.maxTouchPoints > 0 && Math.min(screen.width, screen.height) <= 600);
+let pendingBulkItems = null;
+
+const bulkControls = document.getElementById("bulk-download-controls");
+const bulkFileInput = document.getElementById("bulk-file-input");
+const bulkDialog = document.getElementById("bulk-mode-dialog");
+const bulkAlerts = document.getElementById("bulk-alerts");
+const bulkAlertList = document.getElementById("bulk-alert-list");
+
+if (bulkEnabled && !phoneUser) bulkControls?.classList.remove("hidden");
+
+function appendBulkAlert(message) {
+  if (!bulkAlerts || !bulkAlertList) return;
+  bulkAlerts.classList.remove("hidden");
+  const row = document.createElement("li");
+  row.textContent = message;
+  bulkAlertList.append(row);
+}
+
+function isYouTubeVideoLink(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password) return false;
+    const host = url.hostname.toLowerCase();
+    const allowedHosts = new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be"]);
+    if (!allowedHosts.has(host)) return false;
+    let videoId = "";
+    if (host.endsWith("youtu.be")) {
+      videoId = url.pathname.split("/").filter(Boolean)[0] || "";
+    } else if (url.pathname === "/watch") {
+      videoId = url.searchParams.get("v") || "";
+    } else {
+      const parts = url.pathname.split("/").filter(Boolean);
+      if (parts.length === 2 && ["shorts", "live", "embed"].includes(parts[0])) videoId = parts[1];
+    }
+    return /^[A-Za-z0-9_-]{11}$/.test(videoId);
+  } catch {
+    return false;
+  }
+}
+
+function triggerBrowserDownload(blob, filename) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+async function finishBulkIfReady(bulkId, result) {
+  const run = bulkRuns.get(bulkId);
+  if (!run || result.completed < result.total) return;
+  if (run.mode === "zip" && result.succeeded > 0) {
+    try {
+      const response = await fetch(`/api/bulk-download/${bulkId}/file`);
+      if (!response.ok) throw new Error("Could not retrieve the completed ZIP archive.");
+      triggerBrowserDownload(await response.blob(), "youtube-videos.zip");
+    } catch (error) {
+      appendBulkAlert(error.message);
+      fetch(`/api/bulk-download/${bulkId}/cancel`, { method: "POST", keepalive: true }).catch(() => {});
+    }
+  } else if (run.mode === "zip") {
+    appendBulkAlert("No videos in this batch finished successfully, so no ZIP was created.");
+  }
+  activeBulkIds.delete(bulkId);
+  bulkRuns.delete(bulkId);
+  if (activeBulkIds.size === 0) {
+    setTimeout(() => {
+      if (activeBulkIds.size === 0) bulkAlerts?.classList.add("hidden");
+    }, 8000);
+  }
+}
+
+async function reportBulkItem(item, jobId, action) {
+  const response = await fetch(`/api/bulk-download/${item.bulkId}/items/${jobId}/${action}`, {
+    method: "POST",
+  });
+  if (!response.ok) throw new Error("Could not update the bulk download queue.");
+  const result = await response.json();
+  await finishBulkIfReady(item.bulkId, result);
+  return result;
+}
+
+async function skipRemovedBulkItems(items) {
+  const grouped = new Map();
+  items.filter(item => item.bulkId).forEach(item => {
+    grouped.set(item.bulkId, (grouped.get(item.bulkId) || 0) + 1);
+  });
+  for (const [bulkId, count] of grouped) {
+    const response = await fetch(`/api/bulk-download/${bulkId}/skip-pending`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ count, requestId: crypto.randomUUID() }),
+    });
+    if (response.ok) await finishBulkIfReady(bulkId, await response.json());
+  }
+}
+
+setInterval(() => {
+  for (const bulkId of activeBulkIds) {
+    fetch(`/api/bulk-download/${bulkId}/heartbeat`, { method: "POST" }).catch(() => {});
+  }
+}, 15000);
+
+window.addEventListener("pagehide", () => {
+  for (const bulkId of activeBulkIds) {
+    const endpoint = `/api/bulk-download/${bulkId}/cancel`;
+    if (!navigator.sendBeacon(endpoint, new Blob([], { type: "text/plain" }))) {
+      fetch(endpoint, { method: "POST", keepalive: true }).catch(() => {});
+    }
+  }
+});
 
 document.getElementById("in-between")?.addEventListener("click", async event => {
   event.preventDefault();
@@ -54,10 +173,93 @@ document.getElementById("in-between")?.addEventListener("click", async event => 
   }
 });
 
+document.getElementById("bulk-file-button")?.addEventListener("click", () => bulkFileInput?.click());
+
+bulkFileInput?.addEventListener("change", async () => {
+  const file = bulkFileInput.files?.[0];
+  bulkFileInput.value = "";
+  if (!file) return;
+  bulkAlertList.replaceChildren();
+  bulkAlerts.classList.remove("hidden");
+  if (!file.name.toLowerCase().endsWith(".txt")) {
+    appendBulkAlert("Only .txt files are accepted. Choose a text file with one YouTube video link per line.");
+    return;
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    appendBulkAlert("This text file is larger than the 10 MB limit.");
+    return;
+  }
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+    if (text.includes("\0")) throw new Error("The file contains binary data instead of plain text.");
+    const validItems = [];
+    text.split(/\r?\n/).forEach((rawLine, index) => {
+      const url = rawLine.trim().replace(/^\uFEFF/, "");
+      if (!url) return;
+      if (!isYouTubeVideoLink(url)) {
+        appendBulkAlert(`Line ${index + 1} skipped: “${url}” is not a valid YouTube video link.`);
+        return;
+      }
+      validItems.push({ url, lineNumber: index + 1 });
+    });
+    if (validItems.length > 1000) {
+      appendBulkAlert("A bulk text file can contain at most 1,000 valid video links.");
+      return;
+    }
+    if (validItems.length === 0) {
+      appendBulkAlert("No valid YouTube video links were found in this file.");
+      return;
+    }
+    if (bulkAlertList.children.length === 0) appendBulkAlert("All links passed validation.");
+    pendingBulkItems = validItems;
+    bulkDialog.showModal();
+  } catch (error) {
+    appendBulkAlert(`Could not read this file as UTF-8 plain text: ${error.message}`);
+  }
+});
+
+document.getElementById("bulk-mode-cancel")?.addEventListener("click", () => {
+  bulkDialog.close();
+  pendingBulkItems = null;
+});
+
+document.getElementById("bulk-mode-start")?.addEventListener("click", async event => {
+  if (!pendingBulkItems?.length) return;
+  const button = event.currentTarget;
+  button.disabled = true;
+  const mode = document.querySelector('input[name="bulk-mode"]:checked')?.value || "individual";
+  try {
+    const response = await fetch("/api/bulk-download", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ total: pendingBulkItems.length, mode }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not start this bulk download.");
+    bulkRuns.set(data.bulkId, { mode, total: data.total });
+    activeBulkIds.add(data.bulkId);
+    queue.push(...pendingBulkItems.map(item => ({
+      ...item, title: item.url, kind: "video", resolution: "best",
+      bulkId: data.bulkId, selected: false, active: false,
+    })));
+    pendingBulkItems = null;
+    bulkDialog.close();
+    renderQueue();
+    if (!processing) runQueue();
+  } catch (error) {
+    appendBulkAlert(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.getElementById("dismiss-bulk-alerts")?.addEventListener("click", () => {
+  bulkAlerts.classList.add("hidden");
+});
+
 function renderQueue() {
   const waiting = queue.filter(item => !item.active);
   queuePanel.classList.toggle("hidden", waiting.length === 0);
-  queueCount.textContent = `${waiting.length} ${waiting.length === 1 ? "video" : "videos"}`;
+  queueCount.textContent = `${waiting.length} ${waiting.length === 1 ? "item" : "items"}`;
   queueItems.replaceChildren();
   waiting.forEach(item => {
     const row = document.createElement("button");
@@ -70,7 +272,8 @@ function renderQueue() {
     title.textContent = item.title || item.url;
     const detail = document.createElement("span");
     detail.className = "mt-1 block text-xs text-gray-500 dark:text-zinc-400";
-    detail.textContent = `${item.kind === "audio" ? "MP3 audio" : item.resolution} · Waiting in queue`;
+    const format = item.kind === "audio" ? "MP3 audio" : item.bulkId ? "Best available video quality" : item.resolution;
+    detail.textContent = `${format} · Waiting in queue`;
     row.append(title, detail);
     row.addEventListener("click", () => { item.selected = !item.selected; renderQueue(); });
     queueItems.append(row);
@@ -88,6 +291,7 @@ function setProgress(percent, title, kind = "video") {
 async function runQueue() {
   if (processing) return;
   processing = true;
+  let resumeAfterBulkError = false;
   try {
     while (queue.length) {
       const item = queue[0];
@@ -98,7 +302,7 @@ async function runQueue() {
       const endpoint = item.kind === "audio" ? "/api/audio-download" : "/api/video-download";
       const start = await fetch(endpoint, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: item.url, resolution: item.resolution }),
+        body: JSON.stringify({ url: item.url, resolution: item.resolution, bulkId: item.bulkId }),
       });
       if (!start.ok) throw new Error(`Could not start ${item.kind} processing.`);
       const { jobId } = await start.json();
@@ -114,6 +318,14 @@ async function runQueue() {
         if (status.status === "error") throw new Error(status.error || "Video processing failed.");
       } while (!["complete", "cancelled"].includes(status.status));
       if (status.status === "cancelled") {
+        if (item.bulkId) {
+          appendBulkAlert(`Line ${item.lineNumber} was cancelled; continuing with the next link.`);
+          try {
+            await reportBulkItem(item, jobId, "skip");
+          } catch (error) {
+            appendBulkAlert(error.message);
+          }
+        }
         activeJobId = null;
         const cancelButton = document.getElementById("cancel-download");
         cancelButton.disabled = false;
@@ -126,18 +338,20 @@ async function runQueue() {
         continue;
       }
       progressLabel.textContent = `${item.kind === "audio" ? "Audio" : "Video"} ready`;
-      progressNote.textContent = "Starting your download…";
-      const fileResponse = await fetch(`${endpoint}/${jobId}/file`);
-      if (!fileResponse.ok) throw new Error(`The processed ${item.kind} could not be downloaded.`);
-      const blob = await fileResponse.blob();
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(blob);
-      const extension = item.kind === "audio" ? "mp3" : "mp4";
-      link.download = status.title ? `${status.title}.${extension}` : `youtube-${item.kind}.${extension}`;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      const bulkRun = item.bulkId ? bulkRuns.get(item.bulkId) : null;
+      if (bulkRun?.mode === "zip") {
+        progressNote.textContent = "Adding the finished video to the ZIP archive…";
+        await reportBulkItem(item, jobId, "complete");
+      } else {
+        progressNote.textContent = "Starting your download…";
+        const fileResponse = await fetch(`${endpoint}/${jobId}/file`);
+        if (!fileResponse.ok) throw new Error(`The processed ${item.kind} could not be downloaded.`);
+        const blob = await fileResponse.blob();
+        const extension = item.kind === "audio" ? "mp3" : "mp4";
+        const filename = status.title ? `${status.title}.${extension}` : `youtube-${item.kind}.${extension}`;
+        triggerBrowserDownload(blob, filename);
+        if (item.bulkId) await reportBulkItem(item, jobId, "complete");
+      }
       queue.shift();
       activeJobId = null;
       document.getElementById("cancel-download").disabled = false;
@@ -150,8 +364,20 @@ async function runQueue() {
     progressLabel.textContent = `Could not process this ${queue[0]?.kind || "video"}`;
     progressNote.textContent = error.message;
     if (queue.length) {
-      queue[0].active = false;
-      queue[0].selected = true;
+      const failedItem = queue[0];
+      if (failedItem.bulkId) {
+        appendBulkAlert(`Line ${failedItem.lineNumber} skipped: ${error.message}`);
+        try {
+          await reportBulkItem(failedItem, activeJobId || `pending-${failedItem.lineNumber}`, "skip");
+        } catch (skipError) {
+          appendBulkAlert(skipError.message);
+        }
+        queue.shift();
+        resumeAfterBulkError = queue.length > 0;
+      } else {
+        failedItem.active = false;
+        failedItem.selected = true;
+      }
       renderQueue();
     }
   } finally {
@@ -160,6 +386,7 @@ async function runQueue() {
     const cancelButton = document.getElementById("cancel-download");
     cancelButton.disabled = false;
     cancelButton.textContent = "Cancel download";
+    if (resumeAfterBulkError) setTimeout(runQueue, 0);
   }
 }
 
@@ -192,13 +419,17 @@ videoDownloadButton?.addEventListener("click", event => {
 });
 
 document.getElementById("delete-selected")?.addEventListener("click", () => {
+  const removed = queue.filter(item => item.selected && !item.active);
   queue = queue.filter(item => !item.selected || item.active);
   renderQueue();
+  skipRemovedBulkItems(removed).catch(error => appendBulkAlert(error.message));
 });
 
 document.getElementById("clear-queue")?.addEventListener("click", () => {
+  const removed = queue.filter(item => !item.active);
   queue = queue.filter(item => item.active);
   renderQueue();
+  skipRemovedBulkItems(removed).catch(error => appendBulkAlert(error.message));
 });
 
 document.getElementById("audio_download_btn")?.addEventListener("click", event => {
