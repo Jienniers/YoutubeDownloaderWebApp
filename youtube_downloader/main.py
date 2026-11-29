@@ -38,8 +38,14 @@ def _is_youtube_video_url(url):
         host = (parsed.hostname or "").lower()
         if parsed.scheme != "https" or parsed.username or parsed.password:
             return False
-        allowed_hosts = {"youtube.com", "www.youtube.com", "m.youtube.com",
-                         "music.youtube.com", "youtu.be", "www.youtu.be"}
+        allowed_hosts = {
+            "youtube.com",
+            "www.youtube.com",
+            "m.youtube.com",
+            "music.youtube.com",
+            "youtu.be",
+            "www.youtu.be",
+        }
         if host not in allowed_hosts:
             return False
         if host.endswith("youtu.be"):
@@ -235,10 +241,7 @@ def create_bulk_download():
         total = 0
     mode = payload.get("mode")
     if total < 1 or total > 1000 or mode not in {"individual", "zip"}:
-        message = (
-            "Choose a valid download mode and include 1 to 1000 "
-            "valid links."
-        )
+        message = "Choose a valid download mode and include 1 to 1000 " "valid links."
         return (
             jsonify(error=message),
             400,
@@ -303,8 +306,12 @@ def complete_bulk_download_item(bulk_id, job_id):
         if not bulk or bulk["cancelled"]:
             return jsonify(error="Bulk download item is no longer active."), 409
         if job_id in bulk["completed_job_ids"]:
-            return jsonify(completed=bulk["completed"], total=bulk["total"],
-                           succeeded=bulk["succeeded"], mode=bulk["mode"])
+            return jsonify(
+                completed=bulk["completed"],
+                total=bulk["total"],
+                succeeded=bulk["succeeded"],
+                mode=bulk["mode"],
+            )
         if bulk["active_job_id"] != job_id:
             return jsonify(error="Bulk download item is no longer active."), 409
         if bulk["mode"] == "zip":
@@ -331,8 +338,12 @@ def complete_bulk_download_item(bulk_id, job_id):
         bulk["completed_job_ids"].add(job_id)
         bulk["active_job_id"] = None
         bulk["last_heartbeat"] = time.monotonic()
-        result = {"completed": bulk["completed"], "total": bulk["total"],
-                  "succeeded": bulk["succeeded"], "mode": bulk["mode"]}
+        result = {
+            "completed": bulk["completed"],
+            "total": bulk["total"],
+            "succeeded": bulk["succeeded"],
+            "mode": bulk["mode"],
+        }
         if bulk["mode"] == "individual" and bulk["completed"] >= bulk["total"]:
             _bulk_sessions.pop(bulk_id, None)
     return jsonify(result)
@@ -346,8 +357,12 @@ def skip_bulk_download_item(bulk_id, job_id):
         if not bulk or bulk["cancelled"]:
             return jsonify(error="Bulk download is no longer active."), 410
         if job_id in bulk["completed_job_ids"]:
-            return jsonify(completed=bulk["completed"], total=bulk["total"],
-                           succeeded=bulk["succeeded"], mode=bulk["mode"])
+            return jsonify(
+                completed=bulk["completed"],
+                total=bulk["total"],
+                succeeded=bulk["succeeded"],
+                mode=bulk["mode"],
+            )
         if not is_pending and bulk["active_job_id"] not in {None, job_id}:
             return jsonify(error="Another bulk item is currently active."), 409
         if not is_pending:
@@ -366,12 +381,19 @@ def skip_bulk_download_item(bulk_id, job_id):
             bulk["completed_job_ids"].add(job_id)
         bulk["active_job_id"] = None
         bulk["last_heartbeat"] = time.monotonic()
-        result = {"completed": bulk["completed"], "total": bulk["total"],
-                  "succeeded": bulk["succeeded"], "mode": bulk["mode"]}
+        result = {
+            "completed": bulk["completed"],
+            "total": bulk["total"],
+            "succeeded": bulk["succeeded"],
+            "mode": bulk["mode"],
+        }
         if bulk["mode"] == "individual" and bulk["completed"] >= bulk["total"]:
             _bulk_sessions.pop(bulk_id, None)
-        elif (bulk["mode"] == "zip" and bulk["completed"] >= bulk["total"]
-              and bulk["succeeded"] == 0):
+        elif (
+            bulk["mode"] == "zip"
+            and bulk["completed"] >= bulk["total"]
+            and bulk["succeeded"] == 0
+        ):
             archive_path = bulk.get("archive_path")
             _bulk_sessions.pop(bulk_id, None)
             if archive_path:
@@ -405,14 +427,21 @@ def skip_pending_bulk_items(bulk_id):
             )
         bulk["completed"] += count
         bulk["last_heartbeat"] = time.monotonic()
-        result = {"completed": bulk["completed"], "total": bulk["total"],
-                  "succeeded": bulk["succeeded"], "mode": bulk["mode"]}
+        result = {
+            "completed": bulk["completed"],
+            "total": bulk["total"],
+            "succeeded": bulk["succeeded"],
+            "mode": bulk["mode"],
+        }
         if request_id:
             bulk["pending_skip_requests"][request_id] = result
         if bulk["mode"] == "individual" and bulk["completed"] >= bulk["total"]:
             _bulk_sessions.pop(bulk_id, None)
-        elif (bulk["mode"] == "zip" and bulk["completed"] >= bulk["total"]
-              and bulk["succeeded"] == 0):
+        elif (
+            bulk["mode"] == "zip"
+            and bulk["completed"] >= bulk["total"]
+            and bulk["succeeded"] == 0
+        ):
             archive_path = bulk.get("archive_path")
             _bulk_sessions.pop(bulk_id, None)
             if archive_path:
@@ -427,11 +456,15 @@ def skip_pending_bulk_items(bulk_id):
 def download_bulk_archive(bulk_id):
     with _jobs_lock:
         bulk = _bulk_sessions.get(bulk_id)
-        if (not bulk or bulk["cancelled"] or bulk["mode"] != "zip"
-                or bulk["completed"] < bulk["total"] or not bulk["succeeded"]):
+        if (
+            not bulk
+            or bulk["cancelled"]
+            or bulk["mode"] != "zip"
+            or bulk["completed"] < bulk["total"]
+            or not bulk["succeeded"]
+        ):
             message = (
-                "The ZIP archive is not ready or contains no successful "
-                "downloads."
+                "The ZIP archive is not ready or contains no successful " "downloads."
             )
             return (
                 jsonify(error=message),
@@ -607,7 +640,8 @@ def home():
 
                     if not youtube_data:
                         return render_template(
-                            "index.html", error="Failed to fetch video information",
+                            "index.html",
+                            error="Failed to fetch video information",
                             enable_bulk_download=ENABLE_BULK_DOWNLOAD,
                         )
 
@@ -629,7 +663,8 @@ def home():
                 except Exception as e:
                     logger.error(f"Error during search: {e}")
                     return render_template(
-                        "index.html", error="Failed to fetch video information",
+                        "index.html",
+                        error="Failed to fetch video information",
                         enable_bulk_download=ENABLE_BULK_DOWNLOAD,
                     )
 
