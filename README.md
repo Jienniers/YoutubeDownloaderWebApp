@@ -1,6 +1,15 @@
 # 📥 YouTube Video Downloader Web App
 
-A simple and user-friendly web application that allows you to download YouTube videos in your preferred resolution.
+A simple and user-friendly web application that supports individual and queued downloads of YouTube videos and audio.
+
+## Download Features
+
+- **Individual downloads:** Search for a video, choose a resolution, then download the video or its audio. The single-video download flow remains available.
+- **Download queue:** Add video and audio downloads to a queue, monitor processing progress, cancel the active download, and manage queued items with **Delete selected** or **Clear queued list**.
+- **Bulk downloads from a text file:** On desktop-sized screens, import a `.txt` file containing one YouTube video link per line. Choose to download each result individually or receive one ZIP archive after the batch finishes.
+- **Bulk link alerts:** Invalid or unusable links are reported in the bulk alerts panel while the downloader continues to the next line.
+- **Optional feature toggle:** Set `ENABLE_BULK_DOWNLOAD` in `youtube_downloader/main.py` to `True` or `False` to show or hide the bulk download control. It remains hidden on phone-sized screens.
+- **Keep the tab open for bulk jobs:** Closing the page cancels that browser session's bulk download. ZIP creation and delivery progress are shown after the queued videos finish.
 
 ---
 
@@ -172,7 +181,7 @@ To contribute, follow the steps below:
 
    ```bash
    git clone https://github.com/Jienniers/YoutubeDownloaderWebApp.git
-   cd Youtube-Video-Downloader
+   cd YoutubeDownloaderWebApp
    ```
 
 2. **Create a New Branch**
