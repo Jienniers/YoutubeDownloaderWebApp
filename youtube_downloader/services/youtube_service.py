@@ -11,7 +11,8 @@ import logging
 import os
 import tempfile
 import time
-from typing import BinaryIO, Callable, List, Optional
+from collections.abc import Callable
+from typing import BinaryIO
 
 import ffmpeg
 from pytubefix import YouTube
@@ -27,9 +28,8 @@ class YouTubeService:
 
     def __init__(self):
         """Initialize the YouTube service with default configurations."""
-        pass
 
-    def get_video_info(self, url: str) -> Optional[VideoInfo]:
+    def get_video_info(self, url: str) -> VideoInfo | None:
         """
         Fetch basic information about a YouTube video.
 
@@ -54,7 +54,7 @@ class YouTubeService:
             logger.error(f"Failed to get video info from URL {url}: {e}")
             return None
 
-    def get_video_resolutions(self, video_url: str) -> List[str]:
+    def get_video_resolutions(self, video_url: str) -> list[str]:
         """
         Get available resolutions for a YouTube video.
 
@@ -72,8 +72,8 @@ class YouTubeService:
                 stream.resolution for stream in stream_list if stream.resolution
             ]
             # Remove duplicates, sort resolutions, and order them by quality
-            resolutions = list(
-                sorted(set(resolutions), key=lambda x: int(x[:-1]), reverse=True)
+            resolutions = sorted(
+                set(resolutions), key=lambda x: int(x[:-1]), reverse=True
             )
 
             logger.info(f"Found {len(resolutions)} resolutions for video")
@@ -87,9 +87,9 @@ class YouTubeService:
         self,
         url: str,
         selected_resolution: str,
-        progress_callback: Optional[Callable[[float], None]] = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
-    ) -> Optional[BinaryIO]:
+        progress_callback: Callable[[float], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> BinaryIO | None:
         """
         Download a YouTube video in the specified resolution and merge with audio.
 
@@ -222,9 +222,9 @@ class YouTubeService:
     def download_audio_to_buffer(
         self,
         url: str,
-        progress_callback: Optional[Callable[[float], None]] = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
-    ) -> Optional[BinaryIO]:
+        progress_callback: Callable[[float], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> BinaryIO | None:
         """
         Download audio from YouTube and convert to MP3.
 
