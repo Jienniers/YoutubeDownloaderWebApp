@@ -241,7 +241,7 @@ def create_bulk_download():
         total = 0
     mode = payload.get("mode")
     if total < 1 or total > 1000 or mode not in {"individual", "zip"}:
-        message = "Choose a valid download mode and include 1 to 1000 " "valid links."
+        message = "Choose a valid download mode and include 1 to 1000 valid links."
         return (
             jsonify(error=message),
             400,
@@ -464,7 +464,7 @@ def download_bulk_archive(bulk_id):
             or not bulk["succeeded"]
         ):
             message = (
-                "The ZIP archive is not ready or contains no successful " "downloads."
+                "The ZIP archive is not ready or contains no successful downloads."
             )
             return (
                 jsonify(error=message),
